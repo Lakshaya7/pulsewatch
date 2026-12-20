@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Activity,
   Plus,
@@ -22,6 +22,7 @@ import {
   fetchIncidents,
   updateIncident,
   extractApiError,
+  isCanceledError,
 } from './api/client';
 import { formatLatency, formatTimeAgo } from './utils/format';
 import KpiStrip from './components/KpiStrip';
@@ -48,6 +49,9 @@ export default function App() {
   const [editingEndpoint, setEditingEndpoint] = useState(null);
   const [selectedEndpointId, setSelectedEndpointId] = useState(null);
 
+  const loadRequestIdRef = useRef(0);
+  const activeAbortRef = useRef(null);
+
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
   }, []);
@@ -58,8 +62,18 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  // Cancel any in-flight dashboard fetch when App unmounts
+  useEffect(() => {
+    return () => activeAbortRef.current?.abort();
+  }, []);
+
   const loadAll = useCallback(
     async ({ silent = false } = {}) => {
+      activeAbortRef.current?.abort();
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+      const requestId = ++loadRequestIdRef.current;
+
       if (silent) {
         setRefreshing(true);
       } else {
@@ -68,29 +82,86 @@ export default function App() {
 
       try {
         const [summaryData, endpointsData, incidentsData] = await Promise.all([
-          fetchSummary(24),
-          fetchEndpoints(),
-          fetchIncidents(incidentFilter),
+          fetchSummary(24, { signal: controller.signal }),
+          fetchEndpoints({ signal: controller.signal }),
+          fetchIncidents(incidentFilter, { signal: controller.signal }),
         ]);
+
+        if (requestId !== loadRequestIdRef.current || controller.signal.aborted) {
+          return;
+        }
+
         setSummary(summaryData);
         setEndpoints(endpointsData);
         setIncidents(incidentsData);
         setErrorBanner('');
       } catch (err) {
+        if (
+          isCanceledError(err) ||
+          requestId !== loadRequestIdRef.current ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
         setErrorBanner(
           `Unable to reach PulseWatch API: ${extractApiError(err)}. Make sure the backend server is running on port 5001.`
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (requestId === loadRequestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [incidentFilter]
   );
 
+  // Initial load & reload when incidentFilter changes (no sync setState in effect)
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const requestId = ++loadRequestIdRef.current;
+
+    const run = async () => {
+      try {
+        const [summaryData, endpointsData, incidentsData] = await Promise.all([
+          fetchSummary(24, { signal: controller.signal }),
+          fetchEndpoints({ signal: controller.signal }),
+          fetchIncidents(incidentFilter, { signal: controller.signal }),
+        ]);
+
+        if (requestId !== loadRequestIdRef.current || controller.signal.aborted) {
+          return;
+        }
+
+        setSummary(summaryData);
+        setEndpoints(endpointsData);
+        setIncidents(incidentsData);
+        setErrorBanner('');
+      } catch (err) {
+        if (
+          isCanceledError(err) ||
+          requestId !== loadRequestIdRef.current ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        setErrorBanner(
+          `Unable to reach PulseWatch API: ${extractApiError(err)}. Make sure the backend server is running on port 5001.`
+        );
+      } finally {
+        if (requestId === loadRequestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    };
+
+    run();
+
+    return () => controller.abort();
+  }, [incidentFilter]);
 
   // Auto-refresh dashboard every 15 seconds while enabled
   useEffect(() => {
@@ -98,6 +169,12 @@ export default function App() {
     const interval = setInterval(() => loadAll({ silent: true }), 15000);
     return () => clearInterval(interval);
   }, [autoRefresh, loadAll]);
+
+  const handleIncidentFilterChange = (nextFilter) => {
+    if (nextFilter === incidentFilter) return;
+    setRefreshing(true);
+    setIncidentFilter(nextFilter);
+  };
 
   const filteredEndpoints = useMemo(() => {
     if (monitorFilter === 'all') return endpoints;
@@ -183,17 +260,21 @@ export default function App() {
     {
       key: 'up',
       label: 'Operational',
-      count: endpoints.filter((e) => e.isActive && e.currentStatus === 'up').length,
+      count: endpoints.filter((e) => e.isActive && e.currentStatus === 'up')
+        .length,
     },
     {
       key: 'degraded',
       label: 'Degraded',
-      count: endpoints.filter((e) => e.isActive && e.currentStatus === 'degraded').length,
+      count: endpoints.filter(
+        (e) => e.isActive && e.currentStatus === 'degraded'
+      ).length,
     },
     {
       key: 'down',
       label: 'Down',
-      count: endpoints.filter((e) => e.isActive && e.currentStatus === 'down').length,
+      count: endpoints.filter((e) => e.isActive && e.currentStatus === 'down')
+        .length,
     },
     {
       key: 'paused',
@@ -209,7 +290,7 @@ export default function App() {
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600/20 ring-1 ring-indigo-500/40">
-              <Activity className="h-5 w-5 text-indigo-400" />
+              <Activity className="h-5 w-5 text-indigo-400" aria-hidden="true" />
             </div>
             <div>
               <h1 className="text-base font-bold tracking-tight text-slate-50">
@@ -224,6 +305,7 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              aria-pressed={autoRefresh}
               onClick={() => setAutoRefresh((v) => !v)}
               className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                 autoRefresh
@@ -241,6 +323,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
             >
               <RefreshCw
+                aria-hidden="true"
                 className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
               />
               Refresh
@@ -254,7 +337,7 @@ export default function App() {
               }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               Add Monitor
             </button>
           </div>
@@ -264,8 +347,11 @@ export default function App() {
       {/* Main Content */}
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
         {errorBanner && (
-          <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200"
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{errorBanner}</span>
           </div>
         )}
@@ -274,9 +360,17 @@ export default function App() {
 
         {/* View switcher */}
         <div className="flex items-center justify-between border-b border-slate-800">
-          <nav className="flex gap-6">
+          <div
+            role="tablist"
+            aria-label="Dashboard views"
+            className="flex gap-6"
+          >
             <button
+              id="tab-monitors"
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'monitors'}
+              aria-controls="panel-monitors"
               onClick={() => setActiveTab('monitors')}
               className={`border-b-2 pb-3 text-sm font-medium transition ${
                 activeTab === 'monitors'
@@ -287,7 +381,11 @@ export default function App() {
               Monitors ({endpoints.length})
             </button>
             <button
+              id="tab-incidents"
               type="button"
+              role="tab"
+              aria-selected={activeTab === 'incidents'}
+              aria-controls="panel-incidents"
               onClick={() => setActiveTab('incidents')}
               className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-medium transition ${
                 activeTab === 'incidents'
@@ -302,17 +400,27 @@ export default function App() {
                 </span>
               )}
             </button>
-          </nav>
+          </div>
         </div>
 
         {/* Monitors View */}
         {activeTab === 'monitors' ? (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
+          <div
+            id="panel-monitors"
+            role="tabpanel"
+            aria-labelledby="tab-monitors"
+            className="space-y-4"
+          >
+            <div
+              role="group"
+              aria-label="Filter monitors by status"
+              className="flex flex-wrap items-center gap-2"
+            >
               {filterTabs.map((tab) => (
                 <button
                   key={tab.key}
                   type="button"
+                  aria-pressed={monitorFilter === tab.key}
                   onClick={() => setMonitorFilter(tab.key)}
                   className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
                     monitorFilter === tab.key
@@ -331,7 +439,9 @@ export default function App() {
               </div>
             ) : filteredEndpoints.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 py-14 text-center">
-                <p className="text-sm text-slate-300">No monitors match this filter.</p>
+                <p className="text-sm text-slate-300">
+                  No monitors match this filter.
+                </p>
                 <button
                   type="button"
                   onClick={() => {
@@ -401,7 +511,7 @@ export default function App() {
                           onClick={() => setSelectedEndpointId(ep._id)}
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
                         >
-                          <BarChart3 className="h-3.5 w-3.5" />
+                          <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
                           Metrics
                         </button>
                         <button
@@ -411,6 +521,7 @@ export default function App() {
                           className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/20 disabled:opacity-50"
                         >
                           <RefreshCw
+                            aria-hidden="true"
                             className={`h-3.5 w-3.5 ${
                               checkingId === ep._id ? 'animate-spin' : ''
                             }`}
@@ -423,33 +534,40 @@ export default function App() {
                         <button
                           type="button"
                           title={ep.isActive ? 'Pause monitor' : 'Resume monitor'}
+                          aria-label={
+                            ep.isActive
+                              ? `Pause ${ep.name}`
+                              : `Resume ${ep.name}`
+                          }
                           onClick={() => handleToggleActive(ep)}
                           className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                         >
                           {ep.isActive ? (
-                            <Pause className="h-3.5 w-3.5" />
+                            <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                           ) : (
-                            <Play className="h-3.5 w-3.5" />
+                            <Play className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
                         </button>
                         <button
                           type="button"
                           title="Edit monitor"
+                          aria-label={`Edit ${ep.name}`}
                           onClick={() => {
                             setEditingEndpoint(ep);
                             setIsFormOpen(true);
                           }}
                           className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
                           title="Delete monitor"
+                          aria-label={`Delete ${ep.name}`}
                           onClick={() => handleDelete(ep)}
                           className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -459,12 +577,18 @@ export default function App() {
             )}
           </div>
         ) : (
-          <IncidentsView
-            incidents={incidents}
-            statusFilter={incidentFilter}
-            onFilterChange={setIncidentFilter}
-            onUpdateIncident={handleUpdateIncident}
-          />
+          <div
+            id="panel-incidents"
+            role="tabpanel"
+            aria-labelledby="tab-incidents"
+          >
+            <IncidentsView
+              incidents={incidents}
+              statusFilter={incidentFilter}
+              onFilterChange={handleIncidentFilterChange}
+              onUpdateIncident={handleUpdateIncident}
+            />
+          </div>
         )}
       </main>
 
@@ -489,6 +613,8 @@ export default function App() {
       {/* Toast Notification */}
       {toast && (
         <div
+          role="status"
+          aria-live="polite"
           className={`fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl ${
             toast.type === 'error'
               ? 'border-rose-500/40 bg-rose-950/95 text-rose-100'
@@ -496,9 +622,12 @@ export default function App() {
           }`}
         >
           {toast.type === 'error' ? (
-            <XCircle className="h-4 w-4 text-rose-400" />
+            <XCircle className="h-4 w-4 text-rose-400" aria-hidden="true" />
           ) : (
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            <CheckCircle2
+              className="h-4 w-4 text-emerald-400"
+              aria-hidden="true"
+            />
           )}
           <span>{toast.message}</span>
         </div>

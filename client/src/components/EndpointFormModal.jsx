@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { X } from 'lucide-react';
 import { extractApiError } from '../api/client';
 
@@ -11,35 +11,41 @@ const DEFAULT_FORM = {
   expectedStatus: 200,
 };
 
-export default function EndpointFormModal({
-  isOpen,
-  initialData,
-  onClose,
-  onSubmit,
-}) {
-  const isEditing = Boolean(initialData);
-  const [form, setForm] = useState(DEFAULT_FORM);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setError('');
-    if (initialData) {
-      setForm({
+const getInitialForm = (initialData) =>
+  initialData
+    ? {
         name: initialData.name || '',
         url: initialData.url || '',
         method: initialData.method || 'GET',
         intervalSeconds: initialData.intervalSeconds || 60,
         timeoutMs: initialData.timeoutMs || 5000,
         expectedStatus: initialData.expectedStatus || 200,
-      });
-    } else {
-      setForm(DEFAULT_FORM);
-    }
-  }, [isOpen, initialData]);
+      }
+    : DEFAULT_FORM;
 
+export default function EndpointFormModal({
+  isOpen,
+  initialData,
+  onClose,
+  onSubmit,
+}) {
   if (!isOpen) return null;
+
+  return (
+    <EndpointFormModalContent
+      key={initialData?._id || 'new'}
+      initialData={initialData}
+      onClose={onClose}
+      onSubmit={onSubmit}
+    />
+  );
+}
+
+function EndpointFormModalContent({ initialData, onClose, onSubmit }) {
+  const isEditing = Boolean(initialData);
+  const [form, setForm] = useState(() => getInitialForm(initialData));
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -78,15 +84,19 @@ export default function EndpointFormModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close monitor form"
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 p-5">
           {error && (
-            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+            >
               {error}
             </div>
           )}

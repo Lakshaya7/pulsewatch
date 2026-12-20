@@ -7,13 +7,21 @@ const api = axios.create({
   timeout: 20000,
 });
 
-export const fetchSummary = async (hours = 24) => {
-  const { data } = await api.get('/endpoints/summary', { params: { hours } });
+export const isCanceledError = (error) =>
+  axios.isCancel(error) ||
+  error?.code === 'ERR_CANCELED' ||
+  error?.name === 'CanceledError';
+
+export const fetchSummary = async (hours = 24, { signal } = {}) => {
+  const { data } = await api.get('/endpoints/summary', {
+    params: { hours },
+    signal,
+  });
   return data.data;
 };
 
-export const fetchEndpoints = async () => {
-  const { data } = await api.get('/endpoints');
+export const fetchEndpoints = async ({ signal } = {}) => {
+  const { data } = await api.get('/endpoints', { signal });
   return data.data;
 };
 
@@ -37,16 +45,21 @@ export const checkEndpointNow = async (id) => {
   return data.data;
 };
 
-export const fetchEndpointMetrics = async (id, hours = 24) => {
+export const fetchEndpointMetrics = async (
+  id,
+  hours = 24,
+  { signal } = {}
+) => {
   const { data } = await api.get(`/endpoints/${id}/metrics`, {
     params: { hours },
+    signal,
   });
   return data.data;
 };
 
-export const fetchIncidents = async (status) => {
+export const fetchIncidents = async (status, { signal } = {}) => {
   const params = status && status !== 'all' ? { status } : {};
-  const { data } = await api.get('/incidents', { params });
+  const { data } = await api.get('/incidents', { params, signal });
   return data.data;
 };
 
