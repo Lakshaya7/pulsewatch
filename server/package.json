@@ -1,0 +1,27 @@
+{
+"name": "pulsewatch-server",
+"version": "1.0.0",
+"description": "Backend API and monitoring engine for PulseWatch",
+"main": "src/server.js",
+"type": "module",
+"scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "seed": "node src/scripts/seed.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+"keywords": [],
+"author": "",
+"license": "ISC",
+"dependencies": {
+"cors": "^2.8.6",
+"dotenv": "^18.0.10",
+"express": "^5.3.0",
+"mongoose": "^9.13.6",
+"node-cron": "^4.6.0",
+"zod": "^4.6.7"
+},
+"devDependencies": {
+"nodemon": "^3.1.14"
+}
+}
