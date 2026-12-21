@@ -40,7 +40,12 @@ import {
 // API Client Helpers (uses native fetch with timeout & AbortController support)
 // ---------------------------------------------------------------------------
 
-const API_BASE_URL = '/api';
+const rawApiUrl = import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, "");
+const API_BASE_URL = rawApiUrl
+  ? rawApiUrl.endsWith("/api")
+    ? rawApiUrl
+    : `${rawApiUrl}/api`
+  : "/api";
 const REQUEST_TIMEOUT_MS = 20000;
 
 /**
