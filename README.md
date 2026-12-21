@@ -1,6 +1,6 @@
 # PulseWatch — API Health & Incident Monitoring Dashboard
 
-PulseWatch is a full-stack API monitoring and incident triage platform built with **React 19, Vite, Tailwind CSS v4, Recharts, Express 5, Mongoose 9, and MongoDB**. It polls HTTP/HTTPS endpoints on a non-overlapping schedule, tracks latency and uptime history, automatically opens and resolves incidents, persists durable status-change alerts with flap suppression, and dispatches away-from-dashboard webhooks (Discord, Slack, `ntfy.sh`, or generic JSON).
+PulseWatch is a full-stack API monitoring and incident triage platform built with **React 19, Vite, Tailwind CSS v4, Recharts, Express 5, Mongoose 9, and MongoDB**. It polls HTTP/HTTPS endpoints on a non-overlapping schedule, tracks latency and uptime history, automatically opens and resolves incidents, persists durable status-change alerts with flap suppression, and dispatches away-from-dashboard alerts via **`ntfy.sh`** push notifications or generic JSON webhooks.
 
 ## Live Demo
 
@@ -18,11 +18,11 @@ PulseWatch is a full-stack API monitoring and incident triage platform built wit
   * `Degraded`: slow response (`>= 1500 ms`) or 1–2 consecutive failures.
   * `Down`: 3 consecutive failed checks — automatically opens an `Incident` (`open → investigating → resolved` state machine with post-mortem root-cause notes).
   * Auto-resolves open incidents on recovery and emits accurate wording (`"Probe recovered; still degraded"` when latency stays `>= 1500 ms`).
-* **Durable Alert Feed & Away-From-Dashboard Webhooks:**
+* **Durable Alert Feed & Away-From-Dashboard Alerts:**
   * `AlertEvent` collection (30-day TTL index) persists real status transitions across page reloads.
   * Suppresses initial `pending` baseline checks and applies a **10-minute flap cooldown** strictly to repeated `up ↔ degraded` oscillations (atomically tracking `suppressedFlapCount`), while major events (`down`, `recovered`, `recovered_degraded`) always bypass cooldown.
   * Optional opt-in browser desktop notifications (deduplicated per browser via `localStorage`).
-  * Zero-dependency server-side publisher (`webhookService.js`) supporting **Discord**, **Slack**, **`ntfy.sh`**, and **generic JSON webhooks** over native IPv4-preferred `node:http`/`node:https` transport (avoiding Node v24 Undici Happy Eyeballs stalls on broken IPv6 routes).
+  * Zero-dependency server-side publisher (`webhookService.js`) supporting **`ntfy.sh`** push alerts and **generic JSON webhooks** over native IPv4-preferred `node:http`/`node:https` transport (avoiding Node v24 Undici Happy Eyeballs stalls on broken IPv6 routes).
 * **MongoDB Aggregation Metrics:** Server-side `$match` / `$group` pipelines calculate 1h–7d uptime percentages, min/avg/max latency, and dashboard KPIs. Raw `CheckLog` documents auto-expire via a single-field **7-day TTL index**.
 * **Accessible Control-Room UI:**
   * Lightweight History API router (`useSyncExternalStore`) separating the **`/`** landing page (with an interactive 4-step beginner quick-start guide and copyable public test URLs) from the lazy-loaded **`/dashboard`** chunk.
@@ -107,9 +107,9 @@ npm run dev
 
 Open **`http://localhost:5173`** (Vite proxies `/api` requests straight to `http://localhost:5001` during local development).
 
-### 4. Test Away-From-Dashboard Webhooks (Optional)
+### 4. Test Away-From-Dashboard Alerts (Optional)
 
-Configure either `NTFY_TOPIC_URL` (e.g. a private random `https://ntfy.sh/<random-topic>`) or `ALERT_WEBHOOK_URL` (Discord/Slack/generic JSON webhook) in `server/.env`, restart `npm run dev`, and run:
+Configure either `NTFY_TOPIC_URL` (e.g. a private random `https://ntfy.sh/<random-topic>`) or `ALERT_WEBHOOK_URL` (generic JSON webhook receiver) in `server/.env`, restart `npm run dev`, and run:
 
 ```bash
 curl -X POST http://localhost:5001/api/alerts/test-webhook
@@ -155,7 +155,8 @@ cd ../client && npm run lint && npm run build
 ## Security & Reliability Notes
 
 * **Strictly server-side secrets:** `MONGO_URI`, `ALERT_WEBHOOK_URL`, and `NTFY_TOPIC_URL` live exclusively in `server/.env` (gitignored) and are never exposed to `client/` or printed in logs/responses.
-* **Webhook hardening:** Discord payloads set `allowed_mentions: { parse: [] }` to block accidental `@everyone`/`@here` pings; `POST /api/alerts/test-webhook` never accepts destination URLs from the request body (preventing SSRF); `ntfy` headers are sanitized to printable ASCII.
+* **Public `ntfy.sh` reminder:** Public topics are readable by anyone who guesses the exact topic name—always use a long, random string.
+* **Webhook hardening:** `POST /api/alerts/test-webhook` never accepts destination URLs from the request body (preventing SSRF); `ntfy` headers are sanitized to printable ASCII (stripping CR/LF and non-ASCII characters); error logs expose only channel names, timings, and HTTP status codes.
 * **Node v24 IPv6 resilience:** Outbound webhooks use native `node:http`/`node:https` with explicit `family: 4` for hostnames (and `dns.setDefaultResultOrder('ipv4first')` at startup) so broken IPv6 routes cannot stall delivery.
 * **Graceful shutdown:** `SIGINT`/`SIGTERM` stops the cron scheduler, drops idle HTTP keep-alive connections immediately, closes open sockets, and disconnects Mongoose cleanly.
 
