@@ -21,6 +21,7 @@ PulseWatch is a full-stack API monitoring and incident triage platform built wit
   * Monitor search & status filters, in-app `ConfirmDialog` (`alertdialog`), unsaved incident note tracking across tab switches (`beforeunload` guard), keyboard focus traps, `aria-pressed`/`aria-selected` semantics, and `prefers-reduced-motion` support.
 
 ## Project Structure
+
 ```text
 pulsewatch/
 ├── client/                        # React 19 + Vite + Tailwind CSS v4 + Recharts
@@ -47,32 +48,48 @@ pulsewatch/
 
 ## Quick Start (Local Development)
 
-### 1. Backend (`server/`)
+### Prerequisites
+
+* **Node.js** `v18+` (developed and tested on **`v24.11.0`**)
+* A **MongoDB Atlas** cluster (free M0 tier) or local MongoDB instance
+
+### 1. Clone & Configure Backend (`server/`)
 
 ```bash
-cd server
+git clone https://github.com/Lakshaya7/pulsewatch.git
+cd pulsewatch/server
 npm install
 cp .env.example .env
 ```
-Set `MONGO_URI` (and optionally `ALERT_WEBHOOK_URL` or `NTFY_TOPIC_URL`) in `server/.env`:
+
+Edit **`server/.env`** *(gitignored — never commit real credentials)*:
 
 ```env
 PORT=5001
 MONGO_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/pulsewatch?retryWrites=true&w=majority
 CLIENT_URL=http://localhost:5173
+
+# Optional: Server-side away-from-dashboard alerts (keep strictly in server/.env)
 ALERT_WEBHOOK_URL=
 NTFY_TOPIC_URL=
+# Optional override (clamped 1000–15000 ms, defaults to 8000 ms)
 WEBHOOK_TIMEOUT_MS=8000
 ```
 
-> **macOS note:** Defaults to port **`5001`** to avoid AirPlay Receiver on port `5000`.
+> **macOS note:** PulseWatch defaults to port **`5001`** to avoid macOS AirPlay Receiver occupying port `5000`.
+
+### 2. Seed Demo Data & Start the API
 
 ```bash
 npm run seed
 npm run dev
 ```
 
-### 2. Frontend (`client/`)
+Verify health at `http://localhost:5001/api/health`.
+
+### 3. Start the Frontend (`client/`)
+
+In a second terminal tab:
 
 ```bash
 cd ../client
@@ -80,14 +97,17 @@ npm install
 npm run dev
 ```
 
-Open **`http://localhost:5173`** (Vite proxies `/api` to `http://localhost:5001`).
+Open **`http://localhost:5173`** (Vite proxies `/api` requests straight to `http://localhost:5001` during local development).
 
-### 3. Test Webhook Alerts (Optional)
+### 4. Test Away-From-Dashboard Webhooks (Optional)
+
+Configure either `NTFY_TOPIC_URL` (e.g. a private random `https://ntfy.sh/<random-topic>`) or `ALERT_WEBHOOK_URL` (Discord/Slack/generic JSON webhook) in `server/.env`, restart `npm run dev`, and run:
 
 ```bash
 curl -X POST http://localhost:5001/api/alerts/test-webhook
 ```
-*(Opening this URL in a browser sends `GET`, which safely returns `405 Method Not Allowed`.)*
+
+*(Opening that URL in a browser sends `GET`, which safely returns `405 Method Not Allowed`.)*
 
 ## REST API Reference
 
@@ -101,7 +121,7 @@ curl -X POST http://localhost:5001/api/alerts/test-webhook
 | `POST` | `/api/endpoints` | Create monitor (Zod v4 validated; `409` on duplicate URL) |
 | `POST` | `/api/endpoints/:id/check` | Run an immediate live probe (`409` if already in flight) |
 | `PATCH` | `/api/endpoints/:id` | Partial update (pause/resume, URL, interval, timeout, expected status) |
-| `DELETE` | `/api/endpoints/:id` | Delete monitor and cascade-delete logs, incidents, and alert events |
+| `DELETE` | `/api/endpoints/:id` | Delete monitor and cascade-delete its logs, incidents, and alert events |
 | `GET` | `/api/incidents` | List incidents (`?status=open\|investigating\|resolved`) |
 | `PATCH` | `/api/incidents/:id` | Transition status (`open → investigating → resolved`) and/or save `rootCauseNotes` |
 | `GET` | `/api/alerts` | List durable alerts + `unreadCount` (`?limit=1..100&unreadOnly=true\|false`) |
@@ -111,22 +131,40 @@ curl -X POST http://localhost:5001/api/alerts/test-webhook
 
 ## Automated Testing & Quality Checks
 
-```bash
-# Backend: Jest + Supertest + mongodb-memory-server (isolated, no Atlas writes)
-cd server && npm test
+### Backend (`server/`)
 
-# Frontend: ESLint + Vite production build
-cd ../client && npm run lint && npm run build
+Runs **Jest + Supertest** against an isolated **`mongodb-memory-server`** and local `127.0.0.1` mock HTTP servers (no external network traffic or Atlas writes):
+
+```bash
+cd server
+npm test
 ```
+
+Coverage across 3 suites:
+
+* **`tests/api.test.js`:** `/api/health`, `404`/`400`/`409` error handling, `Endpoint` CRUD & Zod validation, cascade delete, MongoDB `summary`/`metrics` aggregations, `Incident` transition state machine, and `/api/alerts` read endpoints.
+* **`tests/monitorAndAlerts.test.js`:** `pending` baseline suppression, 3-failure `down` incident trigger, duplicate-incident guard, fast recovery auto-resolve, slow recovery (`"Probe recovered; still degraded"`), 10-minute `up ↔ degraded` flap cooldown, `AbortController` timeout, and `409` overlapping-check lock.
+* **`tests/webhookService.test.js`:** `405`/`400`/`200`/`502` test-webhook responses, real IPv4 transport to `ntfy` and generic JSON receivers, ASCII/CR-LF header sanitization, secret-safe error logging, and clamped `WEBHOOK_TIMEOUT_MS` timeout enforcement.
+
+### Frontend (`client/`)
+
+```bash
+cd client
+npm run lint
+npm run build
+```
+
 ## Security & Reliability Notes
 
-* `MONGO_URI`, `ALERT_WEBHOOK_URL`, and `NTFY_TOPIC_URL` stay strictly inside `server/.env` (gitignored) and are never logged or sent to `client/`.
-* Discord payloads set `allowed_mentions: { parse: [] }`; `POST /api/alerts/test-webhook` ignores request bodies (preventing SSRF); `ntfy` headers are sanitized to printable ASCII.
-* Outbound webhooks use native `node:http`/`node:https` with explicit `family: 4` for hostnames so broken IPv6 routes cannot stall delivery.
-* `SIGINT`/`SIGTERM` stops the cron scheduler, drops idle keep-alive sockets immediately, closes open connections, and disconnects Mongoose cleanly.
+* **Strictly server-side secrets:** `MONGO_URI`, `ALERT_WEBHOOK_URL`, and `NTFY_TOPIC_URL` live exclusively in `server/.env` (gitignored) and are never exposed to `client/` or printed in logs/responses.
+* **Public `ntfy.sh` reminder:** Public topics are readable by anyone who guesses the exact topic name—always use a long, random string.
+* **Webhook hardening:** Discord payloads set `allowed_mentions: { parse: [] }` to block accidental `@everyone`/`@here` pings; `POST /api/alerts/test-webhook` never accepts destination URLs from the request body (preventing SSRF); `ntfy` headers are sanitized to printable ASCII.
+* **Node v24 IPv6 resilience:** Outbound webhooks use Node's native `node:http`/`node:https` with explicit `family: 4` for hostnames (and `dns.setDefaultResultOrder('ipv4first')` at startup) so broken IPv6 routes cannot stall delivery.
+* **Graceful shutdown:** `SIGINT`/`SIGTERM` stops the cron scheduler, drops idle HTTP keep-alive connections immediately, closes open sockets, and disconnects Mongoose cleanly.
 
 ## AI Workflow Log (`Code0` — `frigga.code0`)
 
-* **Step 5B — React State, Concurrency & Accessibility Review:** Flagged racing metrics/dashboard requests, missing modal ARIA dialog/focus trapping, object-reference refetches, and missing toggle semantics. Fixed with `AbortController`, request-key/request-ID guards, primitive effect deps, focus trapping, and React 19 ESLint cleanups.
-* **Step 5C — Day-to-Day UX Audit:** Surfaced missing search, unflagged/ephemeral incident drafts, native `window.confirm`, inconsistent form-modal close policy, and premature empty states. Fixed with search + filters, lifted `notesDraft` + `beforeunload`, `ConfirmDialog`, unsaved-discard prompt, and filter-keyed skeletons.
-* **Step 5E — Alert Feed & Notification Design:** Recommended a durable MongoDB-backed alert feed first, opt-in browser notifications on the same event IDs, 10-minute flap cooldown for `up ↔ degraded`, and accurate `"Probe recovered; still degraded"` recovery wording.
+* **Step 5B — React State, Concurrency & Accessibility Review:** Code0 flagged racing metrics/dashboard requests, missing modal ARIA dialog attributes/focus trapping, object-reference refetching, and missing `aria-pressed`/`aria-selected` toggle states. Added `AbortController` + request-key/request-ID guards, primitive effect dependencies, focus trapping with `Escape` restore, and resolved React 19 `react-hooks/set-state-in-effect` ESLint errors via async-only effect fetches and a keyed form component. Verified with `npm run lint`, `npm run build`, DevTools Network inspection, and keyboard navigation.
+* **Step 5C — Day-to-Day UX Audit:** Code0 identified 5 high-impact UX rough edges (missing monitor search, ephemeral/unflagged incident drafts, native `window.confirm`, inconsistent form-modal close policy, and premature empty/loading states). Implemented search + status filters, lifted `notesDraft` state with `beforeunload` warning, an accessible `ConfirmDialog`, unsaved-discard confirmation, and filter-keyed skeletons—zero new npm packages.
+* **Step 5E — Alert Feed & Notification Design:** Code0 recommended building a durable MongoDB-backed alert feed first, layering opt-in browser notifications on the same event IDs, adding a 10-minute flap cooldown without hiding outages/recoveries, and wording slow recoveries accurately (`"Probe recovered; still degraded"`). Verified end-to-end manually and in `tests/monitorAndAlerts.test.js`.
+* **Steps 2–4 — Additional Schema / API / Poller Reviews:** *(Optional: add your 1–2 line notes here summarizing any Code0 checks you ran on your Mongoose indexes, controllers, and `monitorService.js`.)*
