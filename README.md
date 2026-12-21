@@ -166,6 +166,28 @@ cd ../client && npm run lint && npm run build
 * **Step 5C — Day-to-Day UX Audit:** Surfaced missing search, unflagged/ephemeral incident drafts, native `window.confirm`, inconsistent form-modal close policy, and premature empty states. Fixed with search + filters, lifted `notesDraft` + `beforeunload`, `ConfirmDialog`, unsaved-discard prompt, and filter-keyed skeletons.
 * **Step 5E — Alert Feed & Notification Design:** Recommended a durable MongoDB-backed alert feed first, opt-in browser notifications on the same event IDs, 10-minute flap cooldown for `up ↔ degraded`, and accurate `"Probe recovered; still degraded"` recovery wording.
 
+## Screenshots
+
+### Landing Page
+PulseWatch landing view with an illustrative Monitor Snapshot preview card, latency threshold trace, and sample incident event.
+
+![PulseWatch Landing Page](docs/screenshots/landing-page.png)
+
+### Quick-Start Guide
+Interactive 4-step beginner tutorial covering monitor setup, statuses, test URLs, charts/incidents, and quick FAQs.
+
+![PulseWatch Quick-Start Guide](docs/screenshots/quick-start-guide.png)
+
+### Add New Monitor Modal
+Monitor creation dialog for URL, HTTP method, polling interval, expected status code, and AbortController timeout.
+
+![PulseWatch Add New Monitor Modal](docs/screenshots/add-monitor-modal.png)
+
+### Live Dashboard & Alert Feed
+Dashboard KPIs, status filters, monitor cards, and installation-wide alert feed showing transitions, desktop alert opt-in, and flap muting.
+
+![PulseWatch Live Dashboard & Alert Feed](docs/screenshots/dashboard-alerts.png)
+
 ## AI Development Experience (Code0)
 
 I used the **Code0 VS Code extension** (`frigga.code0`, switched to Copilot mode after the initial session connection message) as a **read-only code reviewer and architecture sounding board** rather than letting it blindly edit files. I independently reviewed each recommendation against the live codebase, decided what fit PulseWatch's scope, implemented the code myself, and verified behavior with Jest/Supertest, ESLint, and Vite production builds.
