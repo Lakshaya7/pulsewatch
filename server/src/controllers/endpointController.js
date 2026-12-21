@@ -1,6 +1,7 @@
 import Endpoint from '../models/Endpoint.js';
 import CheckLog from '../models/CheckLog.js';
 import Incident from '../models/Incident.js';
+import AlertEvent from '../models/AlertEvent.js';
 
 import { checkEndpointById } from '../services/monitorService.js';
 import {
@@ -105,6 +106,7 @@ export const deleteEndpoint = async (req, res, next) => {
     await Promise.all([
       CheckLog.deleteMany({ endpointId: id }),
       Incident.deleteMany({ endpointId: id }),
+      AlertEvent.deleteMany({ endpointId: id }),
       Endpoint.findByIdAndDelete(id),
     ]);
 

@@ -2,14 +2,148 @@ import cron from 'node-cron';
 import Endpoint from '../models/Endpoint.js';
 import CheckLog from '../models/CheckLog.js';
 import Incident from '../models/Incident.js';
+import AlertEvent from '../models/AlertEvent.js';
 
 const FAILURE_THRESHOLD = 3;
 const DEGRADED_LATENCY_MS = 1500;
 const INTERVAL_TOLERANCE_MS = 2000;
+const FLAP_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes for up <-> degraded oscillations
+
+const MAJOR_EVENT_TYPES = new Set([
+  'down',
+  'recovered',
+  'recovered_degraded',
+]);
 
 let schedulerTask = null;
 let isShuttingDown = false;
 const inFlightChecks = new Set();
+
+// Classify a status transition into a human-readable alert payload (or null to suppress)
+const buildAlertPayload = ({
+  endpoint,
+  previousStatus,
+  nextStatus,
+  result,
+  incidentOpened,
+  incidentResolved,
+}) => {
+  if (previousStatus === nextStatus && !incidentOpened && !incidentResolved) {
+    return null;
+  }
+
+  // Suppress initial baseline check from 'pending' unless it jumps straight to 'down'
+  if (
+    previousStatus === 'pending' &&
+    nextStatus !== 'down' &&
+    !incidentOpened &&
+    !incidentResolved
+  ) {
+    return null;
+  }
+
+  if (nextStatus === 'down' && (previousStatus !== 'down' || incidentOpened)) {
+    return {
+      eventType: 'down',
+      severity: 'critical',
+      title: 'Endpoint is down',
+      message: `${endpoint.consecutiveFailures} consecutive failures: ${result.errorMessage}`,
+    };
+  }
+
+  if (
+    (previousStatus === 'down' && nextStatus === 'degraded') ||
+    (incidentResolved && nextStatus === 'degraded')
+  ) {
+    return {
+      eventType: 'recovered_degraded',
+      severity: 'warning',
+      title: 'Probe recovered; still degraded',
+      message: `HTTP ${result.statusCode} in ${result.responseTimeMs} ms. Open incident auto-resolved, though response time is still >= ${DEGRADED_LATENCY_MS} ms.`,
+    };
+  }
+
+  if (
+    (previousStatus === 'down' && nextStatus === 'up') ||
+    (incidentResolved && nextStatus === 'up')
+  ) {
+    return {
+      eventType: 'recovered',
+      severity: 'recovery',
+      title: 'Recovered — back operational',
+      message: `HTTP ${result.statusCode} in ${result.responseTimeMs} ms. Endpoint is healthy again.`,
+    };
+  }
+
+  if (previousStatus === 'up' && nextStatus === 'degraded') {
+    return {
+      eventType: 'degraded',
+      severity: 'warning',
+      title: 'Endpoint degraded',
+      message: result.isUp
+        ? `Slow response: HTTP ${result.statusCode} in ${result.responseTimeMs} ms (threshold ${DEGRADED_LATENCY_MS} ms).`
+        : `Check failed (${endpoint.consecutiveFailures}/${FAILURE_THRESHOLD} before down): ${result.errorMessage}`,
+    };
+  }
+
+  if (previousStatus === 'degraded' && nextStatus === 'up') {
+    return {
+      eventType: 'up_from_degraded',
+      severity: 'recovery',
+      title: 'Back to operational',
+      message: `HTTP ${result.statusCode} in ${result.responseTimeMs} ms (below ${DEGRADED_LATENCY_MS} ms threshold).`,
+    };
+  }
+
+  return null;
+};
+
+// Persist a status-change AlertEvent with flap cooldown on non-major oscillations
+const recordStatusTransitionAlert = async (context) => {
+  const payload = buildAlertPayload(context);
+  if (!payload) return null;
+
+  const { endpoint, previousStatus, nextStatus } = context;
+  const isMajor = MAJOR_EVENT_TYPES.has(payload.eventType);
+
+  if (!isMajor) {
+    const cooldownSince = new Date(Date.now() - FLAP_COOLDOWN_MS);
+    const recentAlerts = await AlertEvent.find({
+      endpointId: endpoint._id,
+      createdAt: { $gte: cooldownSince },
+    })
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .lean();
+
+    // Any major event (down / recovered / recovered_degraded) resets flap suppression
+    const alertsSinceLastMajor = [];
+    for (const alert of recentAlerts) {
+      if (MAJOR_EVENT_TYPES.has(alert.eventType)) break;
+      alertsSinceLastMajor.push(alert);
+    }
+
+    const priorSameType = alertsSinceLastMajor.find(
+      (alert) => alert.eventType === payload.eventType
+    );
+
+    if (priorSameType) {
+      await AlertEvent.findByIdAndUpdate(priorSameType._id, {
+        $inc: { suppressedFlapCount: 1 },
+      });
+      return null;
+    }
+  }
+
+  return AlertEvent.create({
+    endpointId: endpoint._id,
+    endpointName: endpoint.name,
+    endpointUrl: endpoint.url,
+    previousStatus,
+    nextStatus,
+    ...payload,
+  });
+};
 
 // Send one HTTP probe with strict timeout handling
 export const probeEndpoint = async (endpoint) => {
@@ -61,7 +195,7 @@ export const probeEndpoint = async (endpoint) => {
   }
 };
 
-// Probe a single endpoint, store its CheckLog, update status, and manage incidents
+// Probe a single endpoint, store CheckLog, update status, manage incidents, and record alert event
 export const checkEndpointById = async (endpointId) => {
   const idStr = String(endpointId);
 
@@ -79,6 +213,7 @@ export const checkEndpointById = async (endpointId) => {
       return null;
     }
 
+    const previousStatus = endpoint.currentStatus;
     const result = await probeEndpoint(endpoint);
 
     const checkLog = await CheckLog.create({
@@ -93,13 +228,18 @@ export const checkEndpointById = async (endpointId) => {
     endpoint.lastCheckedAt = result.checkedAt;
     endpoint.lastResponseTimeMs = result.responseTimeMs;
 
+    let nextStatus = previousStatus;
+    let incidentOpened = false;
+    let incidentResolved = false;
+
     if (result.isUp) {
       endpoint.consecutiveFailures = 0;
-      endpoint.currentStatus =
+      nextStatus =
         result.responseTimeMs >= DEGRADED_LATENCY_MS ? 'degraded' : 'up';
+      endpoint.currentStatus = nextStatus;
 
       // Auto-resolve any open or investigating incidents on recovery
-      await Incident.updateMany(
+      const resolvedResult = await Incident.updateMany(
         {
           endpointId: endpoint._id,
           status: { $in: ['open', 'investigating'] },
@@ -111,10 +251,12 @@ export const checkEndpointById = async (endpointId) => {
           },
         }
       );
+      incidentResolved = (resolvedResult?.modifiedCount || 0) > 0;
     } else {
       endpoint.consecutiveFailures += 1;
-      endpoint.currentStatus =
+      nextStatus =
         endpoint.consecutiveFailures >= FAILURE_THRESHOLD ? 'down' : 'degraded';
+      endpoint.currentStatus = nextStatus;
 
       // Auto-open an incident only after 3 consecutive failures (and avoid duplicates)
       if (endpoint.consecutiveFailures >= FAILURE_THRESHOLD) {
@@ -130,12 +272,32 @@ export const checkEndpointById = async (endpointId) => {
             startedAt: result.checkedAt,
             failureReason: `${endpoint.consecutiveFailures} consecutive failures: ${result.errorMessage}`,
           });
+          incidentOpened = true;
         }
       }
     }
 
     await endpoint.save();
-    return { endpoint, checkLog };
+
+    // Non-blocking alert persistence so a notification error never hides a real probe result
+    let alertEvent = null;
+    try {
+      alertEvent = await recordStatusTransitionAlert({
+        endpoint,
+        previousStatus,
+        nextStatus,
+        result,
+        incidentOpened,
+        incidentResolved,
+      });
+    } catch (alertErr) {
+      console.error(
+        `[Alerts] Failed to record transition alert for ${endpoint.name}:`,
+        alertErr.message
+      );
+    }
+
+    return { endpoint, checkLog, alertEvent };
   } finally {
     inFlightChecks.delete(idStr);
   }
@@ -177,7 +339,6 @@ export const startScheduler = () => {
   if (schedulerTask) return;
 
   isShuttingDown = false;
-  // Runs every 30 seconds; node-cron v4 prevents overlapping ticks natively
   schedulerTask = cron.schedule('*/30 * * * * *', runScheduledChecks, {
     name: 'pulsewatch-poller',
     noOverlap: true,

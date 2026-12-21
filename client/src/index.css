@@ -1,7 +1,86 @@
 @import "tailwindcss";
 
 @layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
     @apply bg-slate-950 text-slate-100 antialiased;
+  }
+}
+
+.pw-grid-bg {
+  background-image:
+    linear-gradient(to right, rgb(51 65 85 / 0.18) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(51 65 85 / 0.18) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.pw-grid-mask {
+  mask-image: radial-gradient(
+    ellipse 78% 68% at 50% 22%,
+    #000 35%,
+    transparent 100%
+  );
+  -webkit-mask-image: radial-gradient(
+    ellipse 78% 68% at 50% 22%,
+    #000 35%,
+    transparent 100%
+  );
+}
+
+@keyframes pw-trace-flow {
+  0% {
+    stroke-dashoffset: 380;
+    opacity: 0.2;
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.2;
+  }
+}
+
+@keyframes pw-dot-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.75);
+    opacity: 0.15;
+  }
+}
+
+.pw-trace-highlight {
+  stroke-dasharray: 64 316;
+  animation: pw-trace-flow 3.6s linear infinite;
+}
+
+.pw-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pw-dot-pulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .pw-trace-highlight,
+  .pw-pulse-ring {
+    animation: none;
+  }
+
+  .pw-trace-highlight {
+    opacity: 0;
   }
 }
