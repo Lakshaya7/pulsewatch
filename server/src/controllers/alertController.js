@@ -1,4 +1,8 @@
 import AlertEvent from '../models/AlertEvent.js';
+import {
+  getConfiguredWebhookChannels,
+  sendAlertWebhooks,
+} from '../services/webhookService.js';
 
 // GET /api/alerts?limit=30&unreadOnly=true|false
 export const getAlerts = async (req, res, next) => {
@@ -81,6 +85,46 @@ export const markAllAlertsRead = async (req, res, next) => {
     res.status(200).json({
       updatedCount: result.modifiedCount || 0,
       unreadCount: 0,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/alerts/test-webhook
+export const sendTestWebhook = async (req, res, next) => {
+  try {
+    const channels = getConfiguredWebhookChannels();
+
+    if (channels.length === 0) {
+      return res.status(400).json({
+        error:
+          'No webhook channel configured. Set ALERT_WEBHOOK_URL or NTFY_TOPIC_URL in server/.env and restart the server.',
+      });
+    }
+
+    const testAlert = {
+      _id: 'test-webhook',
+      endpointId: 'test-endpoint',
+      endpointName: 'PulseWatch Test Monitor',
+      endpointUrl: 'https://example.com/health',
+      eventType: 'recovered',
+      severity: 'recovery',
+      previousStatus: 'down',
+      nextStatus: 'up',
+      title: 'Test webhook alert',
+      message:
+        'Your away-from-dashboard webhook integration is configured and working.',
+      createdAt: new Date(),
+    };
+
+    const results = await sendAlertWebhooks(testAlert);
+    const allSucceeded = results.length > 0 && results.every((r) => r.ok);
+
+    res.status(allSucceeded ? 200 : 502).json({
+      ok: allSucceeded,
+      channels,
+      results,
     });
   } catch (error) {
     next(error);

@@ -3,6 +3,7 @@ import Endpoint from '../models/Endpoint.js';
 import CheckLog from '../models/CheckLog.js';
 import Incident from '../models/Incident.js';
 import AlertEvent from '../models/AlertEvent.js';
+import { sendAlertWebhooks } from './webhookService.js';
 
 const FAILURE_THRESHOLD = 3;
 const DEGRADED_LATENCY_MS = 1500;
@@ -135,7 +136,7 @@ const recordStatusTransitionAlert = async (context) => {
     }
   }
 
-  return AlertEvent.create({
+  const createdAlert = await AlertEvent.create({
     endpointId: endpoint._id,
     endpointName: endpoint.name,
     endpointUrl: endpoint.url,
@@ -143,6 +144,14 @@ const recordStatusTransitionAlert = async (context) => {
     nextStatus,
     ...payload,
   });
+
+  // Fire-and-forget so slow/failing webhook services never delay the poller
+  void sendAlertWebhooks(createdAlert).catch((err) => {
+    console.error('[Webhook] Unexpected dispatch error:', err.message);
+  });
+
+  return createdAlert;
+
 };
 
 // Send one HTTP probe with strict timeout handling
