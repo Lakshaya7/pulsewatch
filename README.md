@@ -165,3 +165,35 @@ cd ../client && npm run lint && npm run build
 * **Step 5B — React State, Concurrency & Accessibility Review:** Flagged racing metrics/dashboard requests, missing modal ARIA dialog/focus trapping, object-reference refetches, and missing toggle semantics. Fixed with `AbortController`, request-key/request-ID guards, primitive effect dependencies, focus trapping, and React 19 ESLint cleanups.
 * **Step 5C — Day-to-Day UX Audit:** Surfaced missing search, unflagged/ephemeral incident drafts, native `window.confirm`, inconsistent form-modal close policy, and premature empty states. Fixed with search + filters, lifted `notesDraft` + `beforeunload`, `ConfirmDialog`, unsaved-discard prompt, and filter-keyed skeletons.
 * **Step 5E — Alert Feed & Notification Design:** Recommended a durable MongoDB-backed alert feed first, opt-in browser notifications on the same event IDs, 10-minute flap cooldown for `up ↔ degraded`, and accurate `"Probe recovered; still degraded"` recovery wording.
+
+## AI Development Experience (Code0)
+
+I used the **Code0 VS Code extension** (`frigga.code0`, switched to Copilot mode after the initial session connection message) as a **read-only code reviewer and architecture sounding board** rather than letting it blindly edit files. I independently reviewed each recommendation against the live codebase, decided what fit PulseWatch's scope, implemented the code myself, and verified behavior with Jest/Supertest, ESLint, and Vite production builds.
+
+### Specific Tasks Where Code0 Was Used
+
+1. **React state, race-condition & accessibility review (`client/src/App.jsx`, `client/src/components/EndpointDetailModal.jsx`)**
+   - **How it helped:** Flagged stale metrics responses overwriting newer endpoint/window selections, overlapping `loadAll` refresh calls, unnecessary metrics refetches caused by depending on the whole `endpoint` object, missing dialog semantics/focus/Escape handling, unlabeled icon close buttons, and missing `aria-pressed`/tab selection states.
+   - **What I independently verified:** Traced the affected `useEffect` hooks and props, verified the metrics-request race guard and accessibility attributes in the updated `client/src/`, and confirmed clean `npm run lint` and `npm run build` runs.
+   - **Outcome:** Eliminated stale metrics display on endpoint/window switches and improved keyboard and assistive-tech usability inside the modal.
+
+2. **Day-to-day UX audit across the dashboard (`client/src/`)**
+   - **How it helped:** Identified five practical rough edges in daily use: no name/URL search alongside status filters in `App.jsx`, no saved/unsaved state for incident note drafts in `IncidentsView.jsx`, the native `window.confirm` delete prompt, predictable Escape/backdrop/unsaved-edit behavior in `EndpointFormModal.jsx`, and ambiguous loading vs. empty states across `IncidentsView`, the monitor list, and `KpiStrip`.
+   - **What I independently verified:** Checked the current component behaviors against those findings to separate quick polish wins from larger UI changes so the app stayed focused and minimal.
+   - **Outcome:** Used the prioritized list to guide frontend polish decisions and transparently document remaining UX enhancements.
+
+3. **Landing page & routing architecture (`/` vs. `/dashboard`)**
+   - **How it helped:** Designed an SRE-style welcome flow matching the existing dark slate/indigo theme (Tailwind v4, `lucide-react`, inline SVG/CSS pulsing preview card respecting reduced motion, and a 3-step workflow strip) and recommended lazy-loading `/dashboard` so the landing bundle avoids loading Recharts up front, plus adding a production SPA rewrite.
+   - **What I independently verified:** Checked the Vite production bundle output (`dist/assets/index-*.js` at `257.55 kB` alongside a separate lazy `DashboardPage-*.js` chunk at `477.34 kB`) and added `vercel.json` so direct `/dashboard` refreshes work cleanly in production.
+   - **Outcome:** Faster initial `/` load with clean separation between the landing overview and the live monitoring dashboard.
+
+4. **Zero-login notification & anti-spam architecture (`server/src/services/monitorService.js`, `client/src/pages/DashboardPage.jsx`)**
+   - **How it helped:** Proposed starting with a durable server-recorded in-app alert feed on real status transitions, keeping optional webhook targets server-side, suppressing the initial `pending` baseline, applying flap cooldowns on `up <-> degraded` oscillations without hiding `down`/recovery events, and distinguishing slow recoveries with *"Probe recovered; still degraded"*.
+   - **What I independently verified:** Implemented the alert feed with `ntfy.sh` and generic JSON webhooks (intentionally omitting Discord/Slack) and verified every transition and edge case in `tests/monitorAndAlerts.test.js` and `tests/webhookService.test.js` (`25/25` tests passing, including slow recovery >= 1500 ms, 10-minute flap cooldown, `AbortController` timeouts, and secret-URL redaction).
+   - **Outcome:** Reliable, low-noise alerting without requiring user accounts, logins, or leaking webhook secrets to the browser.
+
+## Known Limitations
+
+- **Render free-tier cold start:** The backend sleeps after about 15 minutes of inactivity, so the first request after a quiet period can take roughly 30–60 seconds to respond.
+- **Single-workspace alerting:** Without user accounts/auth, the in-app alert feed and webhook destinations are installation-wide.
+- **Ongoing UX polish:** Further refinements from the Code0 UX audit (such as name/URL search, unsaved-note indicators, and an in-app delete confirmation modal) remain good next-iteration candidates.
